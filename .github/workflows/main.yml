@@ -1,0 +1,310 @@
+name: build
+
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generuj cały projekt (nie trzeba wgrywać folderu src)
+        run: |
+          set -e
+          rm -rf src build.gradle settings.gradle gradle.properties gradlew gradlew.bat gradle
+          cat > settings.gradle <<'NOPUSH_EOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  maven { url = 'https://maven-central.storage-download.googleapis.com/maven2/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          NOPUSH_EOF
+          cat > gradle.properties <<'NOPUSH_EOF'
+          org.gradle.jvmargs=-Xmx1G
+          minecraft_version=1.21.4
+          yarn_mappings=1.21.4+build.8
+          loader_version=0.16.10
+          fabric_version=0.119.2+1.21.4
+          mod_version=3.0.0
+          file_tag=v3
+          NOPUSH_EOF
+          cat > build.gradle <<'NOPUSH_EOF'
+          plugins {
+              id 'fabric-loom' version '1.9-SNAPSHOT'
+          }
+
+          version = project.file_tag
+          group = 'nopush.n2'
+          base { archivesName = 'nopush_n_2_' }
+
+          repositories {
+              maven { url = 'https://maven-central.storage-download.googleapis.com/maven2/' }
+              mavenCentral()
+          }
+
+          loom {
+              splitEnvironmentSourceSets()
+              mods {
+                  "nopush_n_2_" {
+                      sourceSet sourceSets.main
+                      sourceSet sourceSets.client
+                  }
+              }
+          }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.mod_version
+              filesMatching("fabric.mod.json") { expand "version": project.mod_version }
+          }
+
+          tasks.withType(JavaCompile).configureEach { it.options.release = 21 }
+
+          java {
+              withSourcesJar()
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          NOPUSH_EOF
+          mkdir -p src/main/resources
+          cat > src/main/resources/fabric.mod.json <<'NOPUSH_EOF'
+          {
+            "schemaVersion": 1,
+            "id": "nopush_n_2_",
+            "version": "${version}",
+            "name": "no-push n_2_",
+            "description": "Brak odpychania i wypychania z bloków; perła wprowadza Cię w bloki (singleplayer).",
+            "authors": [
+              "n_2_"
+            ],
+            "license": "MIT",
+            "environment": "client",
+            "mixins": [
+              {
+                "config": "nopush_n_2_.client.mixins.json",
+                "environment": "client"
+              }
+            ],
+            "depends": {
+              "fabricloader": ">=0.16.0",
+              "minecraft": "~1.21.4",
+              "java": ">=21",
+              "fabric-api": "*"
+            },
+            "entrypoints": {
+              "client": [
+                "nopush.n2.NoPushClient"
+              ]
+            }
+          }
+          NOPUSH_EOF
+          mkdir -p src/client/resources
+          cat > src/client/resources/nopush_n_2_.client.mixins.json <<'NOPUSH_EOF'
+          {
+            "required": true,
+            "package": "nopush.n2.mixin",
+            "compatibilityLevel": "JAVA_21",
+            "client": ["EntityMixin", "ClientPlayerEntityMixin", "EnderPearlEntityMixin", "EntityAccessor"],
+            "injectors": { "defaultRequire": 1 }
+          }
+          NOPUSH_EOF
+          mkdir -p src/client/java/nopush/n2
+          cat > src/client/java/nopush/n2/NoPushClient.java <<'NOPUSH_EOF'
+          package nopush.n2;
+
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+          import net.minecraft.text.Text;
+          import org.slf4j.Logger;
+          import org.slf4j.LoggerFactory;
+
+          public class NoPushClient implements ClientModInitializer {
+              private static final Logger LOG = LoggerFactory.getLogger("nopush_n_2_");
+
+              @Override
+              public void onInitializeClient() {
+                  LOG.info("[nopush_n_2_] mod załadowany (v3)");
+                  ClientPlayConnectionEvents.JOIN.register((handler, sender, client) ->
+                          client.execute(() -> {
+                              if (client.player != null) {
+                                  client.player.sendMessage(Text.literal("[no-push n_2_ v3] mod załadowany"), false);
+                              }
+                          }));
+              }
+          }
+          NOPUSH_EOF
+          mkdir -p src/client/java/nopush/n2/mixin
+          cat > src/client/java/nopush/n2/mixin/EntityMixin.java <<'NOPUSH_EOF'
+          package nopush.n2.mixin;
+
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.entity.Entity;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+          /**
+           * Blokuje odpychanie lokalnego gracza przez inne byty (gracze, moby),
+           * dzięki czemu rzut perłą nie jest zaburzany przez tłok.
+           */
+          @Mixin(Entity.class)
+          public abstract class EntityMixin {
+              @Inject(method = "pushAwayFrom", at = @At("HEAD"), cancellable = true)
+              private void nopush$cancelPush(Entity other, CallbackInfo ci) {
+                  if ((Object) this == MinecraftClient.getInstance().player) {
+                      ci.cancel();
+                  }
+              }
+          }
+          NOPUSH_EOF
+          mkdir -p src/client/java/nopush/n2/mixin
+          cat > src/client/java/nopush/n2/mixin/EntityAccessor.java <<'NOPUSH_EOF'
+          package nopush.n2.mixin;
+
+          import net.minecraft.entity.Entity;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.gen.Accessor;
+
+          /** Dostęp do pól lastRender* z klasy Entity (nie da się ich @Shadow-ować z podklasy). */
+          @Mixin(Entity.class)
+          public interface EntityAccessor {
+              @Accessor("lastRenderX") double nopush$getLastRenderX();
+              @Accessor("lastRenderY") double nopush$getLastRenderY();
+              @Accessor("lastRenderZ") double nopush$getLastRenderZ();
+              @Accessor("lastRenderX") void nopush$setLastRenderX(double v);
+              @Accessor("lastRenderY") void nopush$setLastRenderY(double v);
+              @Accessor("lastRenderZ") void nopush$setLastRenderZ(double v);
+          }
+          NOPUSH_EOF
+          mkdir -p src/client/java/nopush/n2/mixin
+          cat > src/client/java/nopush/n2/mixin/ClientPlayerEntityMixin.java <<'NOPUSH_EOF'
+          package nopush.n2.mixin;
+
+          import net.minecraft.client.network.ClientPlayerEntity;
+          import org.slf4j.Logger;
+          import org.slf4j.LoggerFactory;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.Unique;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+          /**
+           * Blokuje wypychanie gracza z bloków (np. po teleportacji perłą w ciasne miejsce).
+           */
+          @Mixin(ClientPlayerEntity.class)
+          public abstract class ClientPlayerEntityMixin {
+              @Unique private static final Logger NOPUSH_LOG = LoggerFactory.getLogger("nopush_n_2_");
+              @Unique private static int nopush$logged = 0;
+
+              @Inject(method = "pushOutOfBlocks", at = @At("HEAD"), cancellable = true)
+              private void nopush$cancelBlockPush(double x, double z, CallbackInfo ci) {
+                  if (nopush$logged < 5) {
+                      nopush$logged++;
+                      NOPUSH_LOG.info("[nopush_n_2_] blocked pushOutOfBlocks ({}/5 logged)", nopush$logged);
+                  }
+                  ci.cancel();
+              }
+          }
+          NOPUSH_EOF
+          mkdir -p src/client/java/nopush/n2/mixin
+          cat > src/client/java/nopush/n2/mixin/EnderPearlEntityMixin.java <<'NOPUSH_EOF'
+          package nopush.n2.mixin;
+
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.entity.Entity;
+          import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
+          import net.minecraft.util.hit.HitResult;
+          import net.minecraft.util.math.Vec3d;
+          import org.slf4j.Logger;
+          import org.slf4j.LoggerFactory;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.Unique;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+          /**
+           * Po trafieniu perłą w blok przesuwa punkt teleportacji w głąb bloku.
+           * Ustawiamy aktualną pozycję perły oraz lastRender* (pozycja sprzed kolizji).
+           * Działa tam, gdzie klient jest też serwerem (singleplayer).
+           */
+          @Mixin(EnderPearlEntity.class)
+          public abstract class EnderPearlEntityMixin {
+              @Unique private static final Logger NOPUSH_LOG = LoggerFactory.getLogger("nopush_n_2_");
+
+              @Inject(method = "onCollision", at = @At("HEAD"))
+              private void nopush$intoBlock(HitResult hitResult, CallbackInfo ci) {
+                  EnderPearlEntity self = (EnderPearlEntity) (Object) this;
+                  EntityAccessor acc = (EntityAccessor) (Object) this;
+                  Entity owner = self.getOwner();
+                  var me = MinecraftClient.getInstance().player;
+                  NOPUSH_LOG.info("[nopush_n_2_] pearl hit: type={} owner={} clientPlayer={} pos={} oldPos=({}, {}, {}) vel={}",
+                          hitResult.getType(), owner == null ? "null" : owner.getName().getString(),
+                          me == null ? "null" : me.getName().getString(),
+                          self.getPos(), acc.nopush$getLastRenderX(), acc.nopush$getLastRenderY(), acc.nopush$getLastRenderZ(),
+                          self.getVelocity());
+
+                  if (hitResult.getType() != HitResult.Type.BLOCK) return;
+                  if (owner == null || me == null || !owner.getUuid().equals(me.getUuid())) {
+                      NOPUSH_LOG.info("[nopush_n_2_] skipped: owner is not the local player");
+                      return;
+                  }
+
+                  Vec3d dir = self.getVelocity();
+                  if (dir.lengthSquared() < 1.0E-6) {
+                      NOPUSH_LOG.info("[nopush_n_2_] skipped: zero velocity");
+                      return;
+                  }
+                  Vec3d target = hitResult.getPos().add(dir.normalize().multiply(0.6));
+
+                  self.setPosition(target);
+                  acc.nopush$setLastRenderX(target.x);
+                  acc.nopush$setLastRenderY(target.y);
+                  acc.nopush$setLastRenderZ(target.z);
+                  NOPUSH_LOG.info("[nopush_n_2_] moved teleport point into block: {}", target);
+              }
+          }
+          NOPUSH_EOF
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.12'
+      - name: Build (z ponawianiem przy błędach sieci)
+        run: |
+          for i in 1 2 3; do
+            gradle build --no-daemon && exit 0
+            echo "Próba $i nieudana, ponawiam za 30 s..."
+            sleep 30
+          done
+          exit 1
+      - name: Sprawdź zawartość jara
+        run: |
+          J=$(ls build/libs/*.jar | grep -v sources | head -1)
+          echo "Jar: $J"
+          unzip -l "$J"
+          unzip -l "$J" | grep -q "fabric.mod.json"
+          unzip -l "$J" | grep -q "mixins.json"
+          unzip -l "$J" | grep -q "NoPushClient.class"
+          unzip -l "$J" | grep -q "EntityAccessor.class"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nopush_n_2_-v3
+          path: |
+            build/libs/*.jar
+            !build/libs/*-sources.jar
